@@ -1,0 +1,8 @@
+PROBLEM STATEMENT
+The Challenge Modern hackers do not just crash a system; they sneak in quietly. The goal is to build an AI system that can spot complex attacks like Botnets, DDoS, and Web Attacks by looking at how data flows across a network. The hardest part is telling the difference between a massive surge of real users and a clever, "low-and-slow" hacker trying to slip through the cracks without being noticed.
+The Innovation: The "Temporal DNA" Sentinel Instead of just looking at what is inside a data packet, this system looks at the rhythm and timing of the connection. It acts as a "Behavioral Flow Profiler" by:
+Analyzing Rhythms: Detecting the specific "heartbeat" of a Botnet communicating with its master.
+Spotting Hidden Patterns: Identifying tiny timing anomalies that reveal a breach before it actually happens.
+Self-Learning Defense: Building a "Digital DNA" of normal traffic so it can instantly recognize and block brand-new, unknown threats.
+Real-Life Scenarios
+E-commerce Flash Sales: During a major online sale, the system distinguishes between thousands of real shoppers and a DDoS attack meant to crash the site, keeping the store open while blocking the attackers.

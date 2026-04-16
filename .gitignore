@@ -1,0 +1,25 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+data.csv
+temp.ipynb
+data_cleaned.csv
+.DS_Store
+*.csv
+*.zip
+models/
+
+catboost_info
+*.pkl
+*pk
+wandb
+
+*.log
