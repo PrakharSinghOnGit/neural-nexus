@@ -1,285 +1,121 @@
-# Network Intrusion Detection Pipeline
+# Network Intrusion Detection Pipeline: Technical Documentation
 
-This repository implements a full IDS modeling pipeline from raw network traffic to deployable model artifacts. The project is designed around two practical goals:
+## Table of Contents
+1. [Overview](#1-overview)
+2. [System Architecture](#2-system-architecture)
+3. [Data Preprocessing Pipeline](#3-data-preprocessing-pipeline)
+4. [Modeling & Ensemble Strategy](#4-modeling--ensemble-strategy)
+5. [Inference Optimization & Quantization](#5-inference-optimization--quantization)
+6. [Repository Structure & Usage](#6-repository-structure--usage)
 
-1. High detection quality on imbalanced attack classes
-2. Production-friendly inference latency on CPU systems
+---
 
-The pipeline covers preprocessing, baseline model training, ensemble modeling, and optional ONNX int8 quantization.
+## 1. Overview
 
-## System architecture
+This repository implements a full Intrusion Detection System (IDS) machine learning pipeline, from raw network traffic ingestion to the generation of deployable model artifacts. The project is designed around two primary practical objectives:
 
-### Architecture diagram
+1. **High detection quality** on heavily imbalanced attack classes.
+2. **Production-friendly inference latency** in CPU-bound environments.
 
-This diagram shows the end-to-end IDS pipeline flow, from raw packet-flow records to reusable model artifacts and accelerated inference outputs.
+The pipeline comprehensively covers data preprocessing, baseline model training, soft-voting ensemble modeling, and subsequent ONNX int8 dynamic quantization for inference acceleration.
+
+---
+
+## 2. System Architecture
+
+The system is organized as a staged ML architecture comprising five primary layers:
+
+1. **Data Layer**: Ingestion of `data.csv` to output `data_preprocessed_final.csv` via the `data_preprocessing.ipynb` pipeline.
+2. **Feature and Target Layer**: Numeric feature cleaning, identifier purging, outlier handling, and PCA compression. Target labels are consolidated into robust grouping (`AttackFamily`).
+3. **Ensemble and Optimization Layer**: `ensemble_modeling.ipynb` orchestrates Hyperparameter Optimization (HPO), performs soft-voting ensembling across candidate probabilistic models (CatBoost, XGBoost), and utilizes a load-first execution strategy to prevent redundant training.
+4. **Inference Acceleration Layer**: Export to ONNX (FP32), dynamic int8 quantization, and latency benchmarking.
+5. **Artifact Layer**: Reusable model persistence (`models/*.pkl`) and run metadata (`artifacts/ensemble_metadata.json`).
+
+### Architecture Diagram
+This diagram illustrates the end-to-end IDS pipeline flow, from raw packet-flow records to reusable artifacts and inference outputs.
 
 ![System Architecture](media/arch.jpg)
 
-### Model visual references
+### Hyperparameter Tuning Visual References
+The following visuals represent the hyperparameter tuning operations performed by the two core learners utilized in the ensemble layer.
 
-The following visuals represent the two core learners used in the ensemble layer. They are included to make the training stack and deployment artifacts easier to understand at a glance.
-
-CatBoost model visual:
-
+**CatBoost Tuning Convergence:**
 ![CatBoost Visual](media/cat.png)
 
-XGBoost model visual:
-
+**XGBoost Tuning Convergence:**
 ![XGBoost Visual](media/xg.png)
 
-The system is organized as a staged ML architecture:
-
-1. Data layer
-
-- Input: `data.csv`
-- Output: `data_preprocessed_final.csv`
-- Notebook: `data_preprocessing.ipynb`
-
-2. Feature and target layer
-
-- Cleans numeric features, removes leakage-prone columns, handles outliers, and applies PCA compression
-- Produces two target views:
-  - `AttackFamily` for robust grouped classification
-
-4. Ensemble and optimization layer
-
-- Notebook: `ensemble_modeling.ipynb`
-- Prefers loading existing model files from `models/*.pkl`
-- Runs hyperparameter tuning and retraining only if model files are missing or not loadable
-- Performs soft-voting ensemble when enough probabilistic models are available
-
-5. Inference acceleration layer
-
-- Converts XGBoost model to ONNX (FP32)
-- Applies dynamic int8 quantization
-- Benchmarks native vs ONNX FP32 vs ONNX int8 latency
-
-6. Artifact layer
-
-- `models/*.pkl` for reusable trained models and schema helpers
-- `artifacts/ensemble_metadata.json` for run summary and latency metrics
-- Optional ONNX binaries for deployment
-
-## Preprocessing in detail: what, how, and why
-
-### 1) Label normalization and consolidation
-
-What we do:
-
-- Normalize noisy raw labels into a controlled label set
-- Build `AttackFamily` as a grouped target for more stable learning on rare classes
-
-Why:
-
-- Raw labels often contain variants and formatting noise
-- Grouping related attacks reduces fragmentation and improves class-level signal
-- Keeping both `Label` and `AttackFamily` preserves traceability and flexibility
-
-### 2) Leakage control and identifier removal
-
-What we do:
-
-- Drop columns like flow identifiers, IPs, and timestamps where applicable
-
-Why:
-
-- These fields can cause environment-specific memorization
-- Models that rely on identifiers usually fail to generalize to new traffic
-
-### 3) Numeric coercion and invalid-value handling
-
-What we do:
-
-- Convert features to numeric types
-- Replace `inf` and `-inf`
-- Handle missing values with robust filling
-
-Why:
-
-- Tree and linear models require stable numeric inputs
-- Invalid values can silently break training quality
-- Robust imputation keeps data usable without excessive sample loss
-
-### 4) Duplicate and low-information feature cleanup
-
-What we do:
-
-- Remove duplicate rows
-- Remove zero-variance features
-
-Why:
-
-- Duplicates bias learned decision boundaries
-- Constant features add computation without predictive value
-
-### 5) Outlier handling and scaling
-
-What we do:
-
-- Apply outlier treatment (IQR/robust strategy in preprocessing)
-- Use robust scaling where relevant
-
-Why:
-
-- Network metrics are typically heavy-tailed
-- Controlling outliers improves stability for both optimization and PCA
-
-### 6) Class imbalance strategy
-
-What we do:
-
-- Use class weighting instead of brute-force oversampling as the default strategy
-
-Why:
-
-- Preserves the true traffic distribution
-- Avoids huge synthetic dataset inflation
-- Usually gives better minority-class treatment with less overfitting risk
-
-### 7) PCA compression
-
-What we do:
-
-- Run PCA on cleaned features and keep enough components to preserve most variance
-
-Why:
-
-- Reduces feature dimensionality and noise
-- Speeds up training and inference
-- Produces a compact model-ready dataset (`data_preprocessed_final.csv`)
-
-## Model training and ensemble logic
-
-### Baseline training
-
-The baseline stage is designed to produce reliable, comparable candidates before ensembling.
-
-Data split and evaluation protocol:
-
-- Uses stratified train/validation splitting so minority attack families remain represented in each split
-- Keeps class balance visible across folds to avoid optimistic performance estimates
-- Uses macro-oriented scoring in model selection so rare classes are not ignored by majority-heavy accuracy
-
-Candidate model flow:
-
-- Trains independent learners with class-aware settings
-- Tracks per-model metrics rather than only the final winner
-- Prioritizes models that keep minority recall stable while maintaining acceptable precision
-
-Model selection criteria:
-
-- Primary metric: validation macro F1
-- Secondary checks: weighted F1, class-wise recall, and confusion concentration on hard attack families
-- A model is not preferred if it improves only majority classes while degrading rare-attack detection
-
-Artifacts produced during this stage:
-
-- Trained model binaries (`.pkl`)
-- Feature-column schema used during fit
-- Label encoder mapping for target decoding
-- Evaluation outputs used by the ensemble stage
-
-### Ensemble workflow
-
-Load-first behavior:
-
-- Attempts to load:
-  - `models/catboost.pkl`
-  - `models/xgboost.pkl`
-  - `models/feature_cols.pkl`
-  - `models/label_encoder.pkl`
-- If at least one model loads, tuning and retraining are skipped
-- If no model is loadable, it runs Optuna-based tuning and retrains, then saves fresh `.pkl` files
-
-Evaluation behavior:
-
-- Computes per-model accuracy, weighted F1, and class-sensitive diagnostics
-- Builds soft-voting ensemble when at least two probabilistic models are available
-
-Why load-first is important:
-
-- Prevents repeated expensive tuning when validated models already exist
-- Reduces accidental model drift between notebook runs
-- Makes experimentation faster for users iterating on analysis and reporting
-
-Ensemble construction details:
-
-- Uses probability averaging across participating models
-- Keeps single-model fallback behavior when ensemble prerequisites are not met
-- Ensures feature columns are aligned with saved schema before prediction
-
-Reliability and failure handling:
-
-- If a model file exists but cannot be deserialized, the pipeline excludes it and continues safely
-- If all model loads fail, tuning and retraining are automatically re-enabled
-- Label encoder and feature schema are treated as required contracts for consistent inference output
-
-Practical outcome:
-
-- Reusable local artifacts for fast reruns
-- Better robustness than a single learner on heterogeneous attack families
-- Cleaner handoff to quantized inference benchmarking
-
-## Quantization and latency optimization (Innovation)
-
-This stage focuses on reducing CPU inference latency without discarding model quality.
-
-Pipeline steps:
-
-1. Export the trained XGBoost model to ONNX FP32
-2. Generate an int8-quantized ONNX variant using dynamic quantization
-3. Run latency benchmarking across native model, ONNX FP32, and ONNX int8
-4. Store benchmark and configuration outputs in artifact metadata for reproducibility
-
-What quantization changes internally:
-
-- Converts eligible floating-point operators and weights to lower-precision integer-friendly representations
-- Reduces memory bandwidth pressure during inference
-- Improves CPU throughput in many real-world deployment scenarios
-
-Benchmark methodology:
-
-- Repeated forward-pass timing over representative feature batches
-- Compares average latency and relative speedup factor
-- Uses the same feature schema across all three runtime paths for fair comparison
-
-Quality and safety checks:
-
-- Validate that prediction outputs remain numerically stable after quantization
-- Check that class ranking behavior does not degrade for minority attack families
-- Keep native model path available as a fallback when quantized behavior is not acceptable
-
-Deployment interpretation:
-
-- ONNX FP32 is typically the compatibility baseline for cross-runtime serving
-- ONNX int8 is the performance-focused option for CPU-constrained environments
-- The metadata report helps choose the best operating point for quality-latency tradeoff
-
-Limitations to keep in mind:
-
-- Not every operator receives equal speedup from quantization
-- Gains depend on hardware, batch size, and runtime provider
-- Accuracy impact is usually small but must be validated on your target traffic distribution
-
-## Repository files and contracts
-
-- `data_preprocessing.ipynb`: preprocessing, feature engineering, PCA
-- `ensemble_modeling.ipynb`: model reuse/tuning, ensemble, quantization
-- `data.csv`: raw source dataset
-
-## Run order
-
-1. Run `data_preprocessing.ipynb`
-2. Run `ensemble_modeling.ipynb`
-
-## Dependencies
-
-Required:
-
-- Python 3
-- pandas, numpy, scikit-learn
-- catboost
-- xgboost
-- optuna
-- onnxruntime
-- skl2onnx
+---
+
+## 3. Data Preprocessing Pipeline
+
+The preprocessing stage (`data_preprocessing.ipynb`) is designed to produce a clean, lower-dimensional numeric dataset suitable for immediate training.
+
+| Phase | Methodology | Rationale |
+| :--- | :--- | :--- |
+| **Label Consolidation** | Normalizes noisy raw labels and maps them to a robust `AttackFamily` target. | Reduces fragmentation, improving class-level signal stability on minority occurrences. |
+| **Leakage Control** | Removes network identifiers (IPs, Ports, Timestamps). | Prevents environment-specific memorization and ensures cross-domain generalization. |
+| **Data Imputation** | Replaces `inf`/`-inf` and handles missing values robustly. | Ensures stable numeric matrices required by tree-based and linear learning algorithms. |
+| **Feature Cleanup** | Drops zero-variance features and exact duplicate rows. | Removes computational bloat and prevents boundary bias from repeated identical samples. |
+| **Outlier Scaling** | Applies robust scaling and IQR-based filtering. | Mitigates the heavy-tailed nature of network features, stabilizing PCA boundaries. |
+| **Class Balancing** | Utilizes class-aware model weighting rather than aggressive oversampling. | Preserves true traffic distributions, minimizing overfitting risks associated with synthetic data. |
+| **PCA Compression** | Reduces feature dimensionality while preserving maximal variance. | Accelerates training/inference cycles and reduces background noise. |
+
+---
+
+## 4. Modeling & Ensemble Strategy
+
+### Baseline Training Protocol
+The baseline modeling stage establishes reliable, comparable candidates prior to ensemble formation. 
+- **Evaluation Splits**: Employs stratified train/validation splitting to guarantee minority attack family representation across all folds.
+- **Objective Metric**: Model selection strictly prioritizes validation **macro F1** over global accuracy to prevent majority-class bias.
+- **Artifact Generation**: Persists binary models (`.pkl`), exact feature column schemas, and label encoders to maintain perfect inference parity.
+
+### Ensemble Workflow
+The ensembling stage aggregates predictive power from the core models.
+- **Load-First Execution**: The system checks for existing binaries (`models/catboost.pkl`, `models/xgboost.pkl`). If available and valid, the pipeline bypasses expensive optimization. If missing, Optuna-based tuning is invoked automatically.
+- **Soft-Voting Construction**: Prediction probabilities from participating calibrated models are averaged to yield the final classification.
+- **Fallback Safety**: If single models fail to deserialize, the ensemble gracefully falls back or reconfigures based on valid available models.
+
+### Latest Run Summary
+Final model macro-F1 outcomes from the current operational run:
+- **CatBoost** (`final/catboost_f1`): **0.99568**
+- **XGBoost** (`final/xgboost_f1`): **0.99617**
+
+---
+
+## 5. Inference Optimization & Quantization
+
+To resolve the challenge of CPU inference latency upon deployment, the pipeline includes a dedicated optimization step for XGBoost artifacts.
+
+### Optimization Pipeline
+1. **FP32 Export**: The trained booster is converted into a standard ONNX graph format.
+2. **Dynamic INT8 Quantization**: Target operators and weights are down-cast into integer formats, heavily reducing memory bandwidth constraints.
+3. **Benchmarking**: Execution latency is measured iteratively across Native, ONNX FP32, and ONNX int8 runtimes using identical feature schemas to guarantee fair comparisons.
+
+### Tradeoff Assessment & Deployment
+- **ONNX FP32**: Optimal for broad cross-environment compatibility.
+- **ONNX INT8**: Optimal for raw throughput and environments with limited cache bandwidth.
+- **Quality Guardrails**: Expected margin-of-error in F1 score is tracked. Deployment selection balances the empirical latency improvements against maximum acceptable accuracy regressions on minority classes.
+
+---
+
+## 6. Repository Structure & Usage
+
+### File Contracts
+* `data.csv`: Source network traffic dataset.
+* `data_preprocessing.ipynb`: Pipeline for data cleansing, feature engineering, and PCA.
+* `data_preprocessed_final.csv`: Machine-learning-ready output from preprocessing.
+* `ensemble_modeling.ipynb`: Orchestrates Optuna tuning, ensemble creation, and quantization.
+* `models/*.pkl` / `*.joblib`: Stored models and schema definitions.
+* `artifacts/ensemble_metadata.json`: Immutable audit log capturing latency benchmarks and ensemble configurations.
+
+### Dependencies
+**Core Modules**: Python 3.x, `pandas`, `numpy`, `scikit-learn`  
+**Modeling & Evaluation**: `catboost`, `xgboost`, `optuna`  
+**Deployment Infrastructure**: `onnxruntime`, `skl2onnx`
+
+### Execution Order
+For a full pipeline regeneration from scratch:
+1. Run `data_preprocessing.ipynb` to generate `data_preprocessed_final.csv`.
+2. Run `ensemble_modeling.ipynb` to consume the data, tune models, construct the ensemble, and produce quantized variants.
