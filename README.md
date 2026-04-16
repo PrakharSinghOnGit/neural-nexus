@@ -9,9 +9,23 @@ The pipeline covers preprocessing, baseline model training, ensemble modeling, a
 
 ## System architecture
 
-### Diagram
+### Architecture diagram
 
-![Alt text](arch.jpg)
+This diagram shows the end-to-end IDS pipeline flow, from raw packet-flow records to reusable model artifacts and accelerated inference outputs.
+
+![System Architecture](media/arch.jpg)
+
+### Model visual references
+
+The following visuals represent the two core learners used in the ensemble layer. They are included to make the training stack and deployment artifacts easier to understand at a glance.
+
+CatBoost model visual:
+
+![CatBoost Visual](media/cat.png)
+
+XGBoost model visual:
+
+![XGBoost Visual](media/xg.png)
 
 The system is organized as a staged ML architecture:
 
@@ -25,14 +39,7 @@ The system is organized as a staged ML architecture:
 
 - Cleans numeric features, removes leakage-prone columns, handles outliers, and applies PCA compression
 - Produces two target views:
-  - `Label` for fine-grained labels
   - `AttackFamily` for robust grouped classification
-
-3. Training layer
-
-- Notebook: `training.ipynb`
-- Trains multiple baseline models with class-aware weighting
-- Selects best model by validation macro F1 and exports artifacts
 
 4. Ensemble and optimization layer
 
@@ -143,14 +150,36 @@ Why:
 
 ## Model training and ensemble logic
 
-### Baseline training (`training.ipynb`)
+### Baseline training
 
-- Uses stratified train/validation/test splitting
-- Evaluates multiple models with class-aware training
-- Selects best model by validation macro F1
-- Saves model metadata and artifacts
+The baseline stage is designed to produce reliable, comparable candidates before ensembling.
 
-### Ensemble workflow (`ensemble_modeling.ipynb`)
+Data split and evaluation protocol:
+
+- Uses stratified train/validation splitting so minority attack families remain represented in each split
+- Keeps class balance visible across folds to avoid optimistic performance estimates
+- Uses macro-oriented scoring in model selection so rare classes are not ignored by majority-heavy accuracy
+
+Candidate model flow:
+
+- Trains independent learners with class-aware settings
+- Tracks per-model metrics rather than only the final winner
+- Prioritizes models that keep minority recall stable while maintaining acceptable precision
+
+Model selection criteria:
+
+- Primary metric: validation macro F1
+- Secondary checks: weighted F1, class-wise recall, and confusion concentration on hard attack families
+- A model is not preferred if it improves only majority classes while degrading rare-attack detection
+
+Artifacts produced during this stage:
+
+- Trained model binaries (`.pkl`)
+- Feature-column schema used during fit
+- Label encoder mapping for target decoding
+- Evaluation outputs used by the ensemble stage
+
+### Ensemble workflow
 
 Load-first behavior:
 
@@ -164,36 +193,84 @@ Load-first behavior:
 
 Evaluation behavior:
 
-- Computes per-model accuracy and weighted F1
+- Computes per-model accuracy, weighted F1, and class-sensitive diagnostics
 - Builds soft-voting ensemble when at least two probabilistic models are available
+
+Why load-first is important:
+
+- Prevents repeated expensive tuning when validated models already exist
+- Reduces accidental model drift between notebook runs
+- Makes experimentation faster for users iterating on analysis and reporting
+
+Ensemble construction details:
+
+- Uses probability averaging across participating models
+- Keeps single-model fallback behavior when ensemble prerequisites are not met
+- Ensures feature columns are aligned with saved schema before prediction
+
+Reliability and failure handling:
+
+- If a model file exists but cannot be deserialized, the pipeline excludes it and continues safely
+- If all model loads fail, tuning and retraining are automatically re-enabled
+- Label encoder and feature schema are treated as required contracts for consistent inference output
+
+Practical outcome:
+
+- Reusable local artifacts for fast reruns
+- Better robustness than a single learner on heterogeneous attack families
+- Cleaner handoff to quantized inference benchmarking
 
 ## Quantization and latency optimization (Innovation)
 
-For XGBoost models, the notebook can:
+This stage focuses on reducing CPU inference latency without discarding model quality.
 
-1. Export model to ONNX FP32
-2. Quantize to ONNX int8
-3. Benchmark average inference latency
+Pipeline steps:
 
-The generated metadata file records these values and helps compare quality vs speed tradeoffs.
+1. Export the trained XGBoost model to ONNX FP32
+2. Generate an int8-quantized ONNX variant using dynamic quantization
+3. Run latency benchmarking across native model, ONNX FP32, and ONNX int8
+4. Store benchmark and configuration outputs in artifact metadata for reproducibility
+
+What quantization changes internally:
+
+- Converts eligible floating-point operators and weights to lower-precision integer-friendly representations
+- Reduces memory bandwidth pressure during inference
+- Improves CPU throughput in many real-world deployment scenarios
+
+Benchmark methodology:
+
+- Repeated forward-pass timing over representative feature batches
+- Compares average latency and relative speedup factor
+- Uses the same feature schema across all three runtime paths for fair comparison
+
+Quality and safety checks:
+
+- Validate that prediction outputs remain numerically stable after quantization
+- Check that class ranking behavior does not degrade for minority attack families
+- Keep native model path available as a fallback when quantized behavior is not acceptable
+
+Deployment interpretation:
+
+- ONNX FP32 is typically the compatibility baseline for cross-runtime serving
+- ONNX int8 is the performance-focused option for CPU-constrained environments
+- The metadata report helps choose the best operating point for quality-latency tradeoff
+
+Limitations to keep in mind:
+
+- Not every operator receives equal speedup from quantization
+- Gains depend on hardware, batch size, and runtime provider
+- Accuracy impact is usually small but must be validated on your target traffic distribution
 
 ## Repository files and contracts
 
 - `data_preprocessing.ipynb`: preprocessing, feature engineering, PCA
-- `training.ipynb`: baseline model training and selection
 - `ensemble_modeling.ipynb`: model reuse/tuning, ensemble, quantization
 - `data.csv`: raw source dataset
-- `data_preprocessed_final.csv`: cleaned and compressed training dataset
-- `models/*.pkl`: persisted models and schema artifacts
-- `artifacts/ensemble_metadata.json`: run summary with metrics and latency
 
 ## Run order
 
 1. Run `data_preprocessing.ipynb`
-2. Run `training.ipynb`
-3. Run `ensemble_modeling.ipynb`
-
-If `models/*.pkl` already exist, the ensemble notebook will reuse them and skip expensive retuning by design.
+2. Run `ensemble_modeling.ipynb`
 
 ## Dependencies
 
@@ -201,9 +278,6 @@ Required:
 
 - Python 3
 - pandas, numpy, scikit-learn
-
-Optional (feature-dependent):
-
 - catboost
 - xgboost
 - optuna

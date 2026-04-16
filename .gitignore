@@ -21,5 +21,5 @@ catboost_info
 *.pkl
 *pk
 wandb
-
+uv.lock
 *.log
